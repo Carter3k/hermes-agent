@@ -239,6 +239,27 @@ def _prompt_for_category(c: Console, existing: List[str]) -> str:
     return answer
 
 
+def do_browse_add(url: str, console: Optional[Console] = None) -> None:
+    """Register a well-known skill source URL so it appears in browse results."""
+    from tools.skills_hub import TapsManager
+
+    c = console or _console
+
+    # Normalize: add https:// if no scheme present
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+
+    mgr = TapsManager()
+    if mgr.add(url=url):
+        c.print(f"[bold green]Added well-known source:[/] {url}")
+        c.print(
+            f"[dim]Skills served at {url}/.well-known/skills/ will appear "
+            f"in 'hermes skills browse --source well-known'[/]\n"
+        )
+    else:
+        c.print(f"[yellow]Source already registered:[/] {url}\n")
+
+
 def do_search(query: str, source: str = "all", limit: int = 10,
               console: Optional[Console] = None) -> None:
     """Search registries and display results as a Rich table."""
@@ -1026,11 +1047,15 @@ def do_tap(action: str, repo: str = "", console: Optional[Console] = None) -> No
             c.print("[dim]No custom taps configured. Using default sources only.[/]\n")
             return
         table = Table(title="Configured Taps")
-        table.add_column("Repo", style="bold cyan")
-        table.add_column("Path", style="dim")
+        table.add_column("Source", style="bold cyan")
+        table.add_column("Type", style="dim")
+        table.add_column("Detail", style="dim")
         for t in taps:
-            label = t.get("repo") or t.get("name") or t.get("path", "unknown")
-            table.add_row(label, t.get("path", "skills/"))
+            if "url" in t:
+                table.add_row(t["url"], "well-known", "/.well-known/skills/")
+            else:
+                label = t.get("repo") or t.get("name") or t.get("path", "unknown")
+                table.add_row(label, "github", t.get("path", "skills/"))
         c.print(table)
         c.print()
 
@@ -1318,7 +1343,11 @@ def skills_command(args) -> None:
     action = getattr(args, "skills_action", None)
 
     if action == "browse":
-        do_browse(page=args.page, page_size=args.size, source=args.source)
+        browse_action = getattr(args, "browse_action", None)
+        if browse_action == "add":
+            do_browse_add(args.url)
+        else:
+            do_browse(page=args.page, page_size=args.size, source=args.source)
     elif action == "search":
         do_search(args.query, source=args.source, limit=args.limit)
     elif action == "install":
@@ -1409,6 +1438,15 @@ def handle_skills_slash(cmd: str, console: Optional[Console] = None) -> None:
     args = parts[1:]
 
     if action == "browse":
+        # Handle: /skills browse add <url>
+        if args and args[0].lower() == "add":
+            url = args[1] if len(args) > 1 else ""
+            if not url:
+                c.print("[bold red]Usage:[/] /skills browse add <url>\n")
+            else:
+                do_browse_add(url, console=c)
+            return
+
         page = 1
         page_size = 20
         source = "all"
@@ -1577,6 +1615,7 @@ def _print_skills_help(console: Console) -> None:
     console.print(Panel(
         "[bold]Skills Hub Commands:[/]\n\n"
         "  [cyan]browse[/] [--source official]   Browse all available skills (paginated)\n"
+        "  [cyan]browse add[/] <url>             Register a well-known skill source URL\n"
         "  [cyan]search[/] <query>              Search registries for skills\n"
         "  [cyan]install[/] <identifier>        Install a skill (with security scan)\n"
         "  [cyan]inspect[/] <identifier>        Preview a skill without installing\n"

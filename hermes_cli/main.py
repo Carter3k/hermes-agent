@@ -10191,6 +10191,14 @@ Examples:
         ],
         help="Filter by source (default: all)",
     )
+    browse_subparsers = skills_browse.add_subparsers(dest="browse_action")
+    browse_add = browse_subparsers.add_parser(
+        "add", help="Register a well-known skill source URL"
+    )
+    browse_add.add_argument(
+        "url",
+        help="Base URL of the well-known skill source (must serve /.well-known/skills/index.json)",
+    )
 
     skills_search = skills_subparsers.add_parser(
         "search", help="Search skill registries"

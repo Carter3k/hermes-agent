@@ -752,21 +752,17 @@ class WellKnownSkillSource(SkillSource):
 
     BASE_PATH = "/.well-known/skills"
 
+    def __init__(self, extra_urls: Optional[List[str]] = None) -> None:
+        self._extra_urls: List[str] = list(extra_urls or [])
+
     def source_id(self) -> str:
         return "well-known"
 
     def trust_level_for(self, identifier: str) -> str:
         return "community"
 
-    def search(self, query: str, limit: int = 10) -> List[SkillMeta]:
-        index_url = self._query_to_index_url(query)
-        if not index_url:
-            return []
-
-        parsed = self._parse_index(index_url)
-        if not parsed:
-            return []
-
+    def _skills_from_parsed(self, parsed: dict, limit: int) -> List[SkillMeta]:
+        """Build SkillMeta list from a parsed index dict."""
         results: List[SkillMeta] = []
         for entry in parsed["skills"][:limit]:
             name = entry.get("name")
@@ -788,6 +784,27 @@ class WellKnownSkillSource(SkillSource):
                 },
             ))
         return results
+
+    def search(self, query: str, limit: int = 10) -> List[SkillMeta]:
+        results: List[SkillMeta] = []
+
+        # Explicit URL in query (existing behaviour — search a specific endpoint)
+        index_url = self._query_to_index_url(query)
+        if index_url:
+            parsed = self._parse_index(index_url)
+            if parsed:
+                results.extend(self._skills_from_parsed(parsed, limit))
+
+        # Stored URL taps — searched when browsing (empty query) or always
+        for base_url in self._extra_urls:
+            tap_index = base_url.rstrip("/") + self.BASE_PATH + "/index.json"
+            if tap_index == index_url:
+                continue  # already fetched above
+            parsed = self._parse_index(tap_index)
+            if parsed:
+                results.extend(self._skills_from_parsed(parsed, limit))
+
+        return results[:limit]
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
         parsed = self._parse_identifier(identifier)
@@ -2663,19 +2680,25 @@ class TapsManager:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps({"taps": taps}, indent=2) + "\n")
 
-    def add(self, repo: str, path: str = "skills/") -> bool:
-        """Add a tap. Returns False if already exists."""
+    def add(self, repo: str = "", path: str = "skills/", url: str = "") -> bool:
+        """Add a tap. Use *url* for a well-known HTTP source, *repo* for a GitHub repo.
+        Returns False if already exists."""
         taps = self.load()
-        if any(t["repo"] == repo for t in taps):
-            return False
-        taps.append({"repo": repo, "path": path})
+        if url:
+            if any(t.get("url") == url for t in taps):
+                return False
+            taps.append({"url": url})
+        else:
+            if any(t.get("repo") == repo for t in taps):
+                return False
+            taps.append({"repo": repo, "path": path})
         self.save(taps)
         return True
 
     def remove(self, repo: str) -> bool:
-        """Remove a tap by repo name. Returns False if not found."""
+        """Remove a tap by repo name or URL. Returns False if not found."""
         taps = self.load()
-        new_taps = [t for t in taps if t["repo"] != repo]
+        new_taps = [t for t in taps if t.get("repo") != repo and t.get("url") != repo]
         if len(new_taps) == len(taps):
             return False
         self.save(new_taps)
@@ -3130,15 +3153,17 @@ def create_source_router(auth: Optional[GitHubAuth] = None) -> List[SkillSource]
         auth = GitHubAuth()
 
     taps_mgr = TapsManager()
-    extra_taps = taps_mgr.list_taps()
+    all_taps = taps_mgr.list_taps()
+    url_taps = [t["url"] for t in all_taps if "url" in t]
+    github_taps = [t for t in all_taps if "repo" in t]
 
     sources: List[SkillSource] = [
-        OptionalSkillSource(),        # Official optional skills (highest priority)
-        HermesIndexSource(auth=auth), # Centralized index (search + resolved install paths)
+        OptionalSkillSource(),              # Official optional skills (highest priority)
+        HermesIndexSource(auth=auth),       # Centralized index (search + resolved install paths)
         SkillsShSource(auth=auth),
-        WellKnownSkillSource(),
-        UrlSource(),                  # Direct HTTP(S) URL to a SKILL.md file
-        GitHubSource(auth=auth, extra_taps=extra_taps),
+        WellKnownSkillSource(extra_urls=url_taps),
+        UrlSource(),                        # Direct HTTP(S) URL to a SKILL.md file
+        GitHubSource(auth=auth, extra_taps=github_taps),
         ClawHubSource(),
         ClaudeMarketplaceSource(auth=auth),
         LobeHubSource(),
